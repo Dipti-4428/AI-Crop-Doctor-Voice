@@ -48,7 +48,8 @@ class SpeakRequest(BaseModel):
 
 
 class TranslateRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=5000)
+    text: str | None = Field(default=None, max_length=5000)
+    texts: list[str] = Field(default_factory=list, max_length=80)
     language: str | None = None
     targetLanguage: str | None = None
 
@@ -126,26 +127,36 @@ def speak(request: SpeakRequest):
 
 @app.post("/translate")
 def translate_text(request: TranslateRequest):
-    text = request.text.strip()
     target_language = (request.targetLanguage or request.language or "").strip()
-    if not text:
-        raise HTTPException(status_code=400, detail="Text must not be empty.")
+    values = request.texts if request.texts else ([request.text] if request.text else [])
+    values = [value.strip() for value in values if value and value.strip()]
+    if not values:
+        raise HTTPException(status_code=400, detail="Text or texts must not be empty.")
+    if len(values) > 80 or any(len(value) > 5000 for value in values):
+        raise HTTPException(status_code=413, detail="Translation request is too large.")
     if not target_language:
         raise HTTPException(status_code=400, detail="A target language is required.")
 
     try:
         result = translation_client.translate(
-            text,
+            values,
             target_language=target_language,
             format_="text",
         )
-        translated = result.get("translatedText")
-        if not isinstance(translated, str) or not translated.strip():
-            raise HTTPException(status_code=502, detail="Translation provider returned no text.")
+        results = result if isinstance(result, list) else [result]
+        translations = [
+            {
+                "translation": item.get("translatedText", ""),
+                "detectedSourceLanguage": item.get("detectedSourceLanguage"),
+            }
+            for item in results
+        ]
+        if len(translations) != len(values) or any(not item["translation"] for item in translations):
+            raise HTTPException(status_code=502, detail="Translation provider returned incomplete text.")
         return {
-            "translation": translated,
+            "translations": translations,
             "targetLanguage": target_language,
-            "detectedSourceLanguage": result.get("detectedSourceLanguage"),
+            "translation": translations[0]["translation"] if len(translations) == 1 else None,
         }
     except HTTPException:
         raise
