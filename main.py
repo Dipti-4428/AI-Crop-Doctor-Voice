@@ -1,8 +1,8 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from google.cloud import texttospeech
+from pydantic import BaseModel, Field
+from google.cloud import texttospeech, translate_v2
 from google.oauth2 import service_account
 import json
 import os
@@ -35,10 +35,22 @@ if google_credentials:
 else:
     client = texttospeech.TextToSpeechClient()
 
+# Translation uses the same Cloud Run service account / ADC configuration.
+if google_credentials:
+    translation_client = translate_v2.Client(credentials=credentials)
+else:
+    translation_client = translate_v2.Client()
+
 
 class SpeakRequest(BaseModel):
-    text: str
+    text: str = Field(min_length=1, max_length=5000)
     language: str = "en-IN"
+
+
+class TranslateRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+    language: str | None = None
+    targetLanguage: str | None = None
 
 
 # Google Cloud language code -> voice configuration
@@ -78,8 +90,10 @@ def speak(request: SpeakRequest):
         voice_name = VOICE_MAP.get(language)
 
         if not voice_name:
-            language = "en-IN"
-            voice_name = VOICE_MAP["en-IN"]
+            raise HTTPException(
+                status_code=422,
+                detail="Voice output is not configured for this language yet.",
+            )
 
         synthesis_input = texttospeech.SynthesisInput(text=request.text)
         voice = texttospeech.VoiceSelectionParams(
@@ -100,9 +114,44 @@ def speak(request: SpeakRequest):
             content=response.audio_content,
             media_type="audio/mpeg",
         )
+    except HTTPException:
+        raise
     except Exception:
         # Keep provider credentials and internal error details out of responses.
         raise HTTPException(
             status_code=502,
             detail="Google Text-to-Speech could not generate audio.",
+        )
+
+
+@app.post("/translate")
+def translate_text(request: TranslateRequest):
+    text = request.text.strip()
+    target_language = (request.targetLanguage or request.language or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Text must not be empty.")
+    if not target_language:
+        raise HTTPException(status_code=400, detail="A target language is required.")
+
+    try:
+        result = translation_client.translate(
+            text,
+            target_language=target_language,
+            format_="text",
+        )
+        translated = result.get("translatedText")
+        if not isinstance(translated, str) or not translated.strip():
+            raise HTTPException(status_code=502, detail="Translation provider returned no text.")
+        return {
+            "translation": translated,
+            "targetLanguage": target_language,
+            "detectedSourceLanguage": result.get("detectedSourceLanguage"),
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        # Provider support and billing are checked at request time.
+        raise HTTPException(
+            status_code=502,
+            detail="Translation is unavailable for this language right now.",
         )
