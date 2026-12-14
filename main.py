@@ -137,10 +137,27 @@ def translate_text(request: TranslateRequest):
     if not target_language:
         raise HTTPException(status_code=400, detail="A target language is required.")
 
+    # App language IDs are mapped to Cloud Translation's actual language codes.
+    # Bodo, Kashmiri and Santali are listed in the app but are not present in
+    # the currently documented Cloud Translation NMT language list.
+    provider_language_codes = {
+        "en": "en", "as": "as", "bn": "bn", "doi": "doi",
+        "gu": "gu", "hi": "hi", "kn": "kn", "kok": "gom",
+        "mai": "mai", "ml": "ml", "mni": "mni-Mtei", "mr": "mr",
+        "ne": "ne", "or": "or", "pa": "pa", "sa": "sa",
+        "sd": "sd", "ta": "ta", "te": "te", "ur": "ur",
+    }
+    provider_language = provider_language_codes.get(target_language)
+    if not provider_language:
+        raise HTTPException(
+            status_code=422,
+            detail="Automatic translation is not available for this language yet.",
+        )
+
     try:
         result = translation_client.translate(
             values,
-            target_language=target_language,
+            target_language=provider_language,
             format_="text",
         )
         results = result if isinstance(result, list) else [result]
@@ -156,6 +173,7 @@ def translate_text(request: TranslateRequest):
         return {
             "translations": translations,
             "targetLanguage": target_language,
+            "providerLanguage": provider_language,
             "translation": translations[0]["translation"] if len(translations) == 1 else None,
         }
     except HTTPException:
